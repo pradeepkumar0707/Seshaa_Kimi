@@ -1154,7 +1154,7 @@ useEffect(() => {
 
 
 
-
+const [selectedDealerFolder, setSelectedDealerFolder] = useState(null);
   const [formData, setFormData] = useState({
     name: '',
     address: '',
@@ -1742,51 +1742,121 @@ if (type === 'farmer') {
 
 
 
+const handleOpenDealerFolder = (folder) => {
+  setSelectedDealerFolder({
+    name: folder.name,
+    address: folder.address,
+    company: folder.company,
 
+    nameKey: (folder.name || "").trim().toLowerCase(),
+    addressKey: (folder.address || "").trim().toLowerCase(),
+    companyKey: (folder.company || "").trim().toLowerCase()
+  });
 
-  const handleSubmit = async () => {
-    if (!formData.name || !formData.address) {
-      alert("⚠️ Please fill Name and Address");
-      return;
-    }
+  setShowAddForm(false);
+  setEditingRecord(null);
 
-    const recordType = activeTab === "farmers" ? "Farmer" : "Dealer";
+  setSearchTerm("");
+  setSearchDate("");
+  setSearchBroker("");
+};
 
-    let updatedFormData = {
-      ...formData,
-      pendingAmount: toNumber(formData.pendingAmount)
-    };
+const handleBackToDealers = () => {
+  setSelectedDealerFolder(null);
 
-    // 🔍 FIND MATCHING DEBT (NO STATUS CHECK)
-    const matchedDebt = debts.find(d =>
-      d.type === recordType &&
-      d.address.trim().toLowerCase() ===
-      formData.address.trim().toLowerCase()
+  setShowAddForm(false);
+  setEditingRecord(null);
+
+  setSearchTerm("");
+  setSearchDate("");
+  setSearchBroker("");
+};
+
+const handleAddDealerRecord = () => {
+  if (!selectedDealerFolder) return;
+
+  setEditingRecord(null);
+
+  setFormData({
+    name: selectedDealerFolder.name,
+    address: selectedDealerFolder.address,
+    date: new Date().toISOString().split("T")[0],
+    things: "",
+    numberOfBags: "",
+    kilos: "",
+    pricePerKilo: "",
+    totalAmount: "",
+    pendingAmount: "",
+    status: "Incomplete",
+    company: selectedDealerFolder.company,
+    notes: "",
+    brokerName: "",
+    weighbridgeName: ""
+  });
+
+  setShowAddForm(true);
+};
+
+ const handleSubmit = async () => {
+  if (!formData.name || !formData.address) {
+    alert("⚠️ Please fill Name and Address");
+    return;
+  }
+
+  const recordType =
+    activeTab === "farmers" ? "Farmer" : "Dealer";
+
+  let updatedFormData = {
+    ...formData,
+    pendingAmount: toNumber(formData.pendingAmount)
+  };
+
+  // KEEP DEALER DETAILS SAME AS OPENED FOLDER
+  if (
+    activeTab === "dealers" &&
+    selectedDealerFolder &&
+    !editingRecord
+  ) {
+    updatedFormData.name = selectedDealerFolder.name;
+    updatedFormData.address = selectedDealerFolder.address;
+    updatedFormData.company = selectedDealerFolder.company;
+  }
+
+  // FIND MATCHING DEBT
+  const matchedDebt = debts.find(d =>
+    d.type === recordType &&
+    (d.address || "").trim().toLowerCase() ===
+      updatedFormData.address.trim().toLowerCase()
+  );
+
+  // LINK DEBT
+  if (matchedDebt) {
+    updatedFormData.pendingAmount = toNumber(matchedDebt.amount);
+    updatedFormData.debtId = matchedDebt.id;
+    updatedFormData.brokerName = matchedDebt.brokerName || "";
+  }
+
+  // EDIT EXISTING RECORD
+  if (editingRecord) {
+    const type =
+      activeTab === "farmers" ? "farmer" : "dealer";
+
+    await updateInFirebase(
+      type,
+      editingRecord.id,
+      updatedFormData
     );
 
+    return;
+  }
 
-    // 🔗 LINK DEBT (ALLOW MULTIPLE FARMERS)
-    if (matchedDebt) {
-      updatedFormData.pendingAmount = toNumber(matchedDebt.amount);
-      updatedFormData.debtId = matchedDebt.id;
-      updatedFormData.brokerName = matchedDebt.brokerName || ""; // ✅ LINK
-    }
-
-
-    // ✏️ EDIT
-    if (editingRecord) {
-      const type = activeTab === "farmers" ? "farmer" : "dealer";
-      await updateInFirebase(type, editingRecord.id, updatedFormData);
-      return;
-    }
-
-    // ➕ ADD
-    if (activeTab === "farmers") {
-      await saveToFirebase("farmer", updatedFormData);
-    } else {
-      await saveToFirebase("dealer", updatedFormData);
-    }
-  };
+  // ADD NEW RECORD
+  if (activeTab === "farmers") {
+    await saveToFirebase("farmer", updatedFormData);
+  } else {
+    await saveToFirebase("dealer", updatedFormData);
+  }
+};
 
 
   const clean = (str) => {
@@ -2040,22 +2110,99 @@ ${text}
 
 
 
-  const filteredDealers = dealers
-    .filter(d => {
-      const matchesText =
-        d.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        d.address.toLowerCase().includes(searchTerm.toLowerCase());
+ const filteredDealers = dealers
+  .filter(d => {
+    const search = (searchTerm || "").toLowerCase();
 
-      const matchesDate = searchDate ? d.date === searchDate : true;
+    const matchesText =
+      (d.name || "").toLowerCase().includes(search) ||
+      (d.address || "").toLowerCase().includes(search) ||
+      (d.company || "").toLowerCase().includes(search);
 
-      const matchesBroker = searchBroker ? d.brokerName === searchBroker : true;
+    const matchesDate = searchDate ? d.date === searchDate : true;
 
-      return matchesText && matchesDate && matchesBroker;
-    })
-    .sort((a, b) =>
-  (b.timestamp || 0) - (a.timestamp || 0) ||
-  new Date(b.date) - new Date(a.date)
+    const matchesBroker = searchBroker
+      ? d.brokerName === searchBroker
+      : true;
+
+    return matchesText && matchesDate && matchesBroker;
+  })
+  .sort((a, b) =>
+    (b.timestamp || 0) - (a.timestamp || 0) ||
+    new Date(b.date || 0) - new Date(a.date || 0)
+  );
+
+// GROUP DEALERS BY NAME + ADDRESS + COMPANY
+const dealerFolderGroups = Object.values(
+  filteredDealers.reduce((groups, record) => {
+    const nameKey = (record.name || "").trim().toLowerCase();
+    const addressKey = (record.address || "").trim().toLowerCase();
+    const companyKey = (record.company || "").trim().toLowerCase();
+
+    const key = JSON.stringify([
+      nameKey,
+      addressKey,
+      companyKey
+    ]);
+
+    if (!groups[key]) {
+      groups[key] = {
+        key,
+        name: record.name || "",
+        address: record.address || "",
+        company: record.company || "",
+        records: []
+      };
+    }
+
+    groups[key].records.push(record);
+
+    return groups;
+  }, {})
 );
+
+// SORT RECORDS INSIDE EACH FOLDER: OLDEST FIRST
+dealerFolderGroups.forEach(folder => {
+  folder.records.sort((a, b) =>
+    new Date(a.date || 0) - new Date(b.date || 0) ||
+    (a.timestamp || 0) - (b.timestamp || 0)
+  );
+});
+
+// GET RECORDS FOR THE OPENED FOLDER
+const selectedDealerRecords = selectedDealerFolder
+  ? dealers
+      .filter(record =>
+        (record.name || "").trim().toLowerCase() ===
+          selectedDealerFolder.nameKey &&
+        (record.address || "").trim().toLowerCase() ===
+          selectedDealerFolder.addressKey &&
+        (record.company || "").trim().toLowerCase() ===
+          selectedDealerFolder.companyKey
+      )
+      .filter(record => {
+        const search = (searchTerm || "").toLowerCase();
+
+        const matchesText =
+          (record.name || "").toLowerCase().includes(search) ||
+          (record.address || "").toLowerCase().includes(search) ||
+          (record.company || "").toLowerCase().includes(search);
+
+        const matchesDate = searchDate
+          ? record.date === searchDate
+          : true;
+
+        const matchesBroker = searchBroker
+          ? record.brokerName === searchBroker
+          : true;
+
+        return matchesText && matchesDate && matchesBroker;
+      })
+      .sort((a, b) =>
+        new Date(a.date || 0) - new Date(b.date || 0) ||
+        (a.timestamp || 0) - (b.timestamp || 0)
+      )
+  : [];
 
 
 
@@ -2701,24 +2848,127 @@ ${text}
 
               {/* ADD BUTTON – keep exactly as before */}
               <button
-                onClick={() => setShowAddForm(true)}
-                disabled={saving || !firebaseReady}
-                className={`flex items-center space-x-2 ${activeTab === 'farmers' ? 'bg-blue-600 hover:bg-blue-700'
-                  : 'bg-purple-600 hover:bg-purple-700'
-                  } text-white px-6 py-3 rounded-lg transition shadow-lg disabled:opacity-50 disabled:cursor-not-allowed`}
-              >
-                <Plus size={20} />
-                <span>Add {activeTab === 'farmers' ? 'Farmer' : 'Dealer'}</span>
-              </button>
+  onClick={() => {
+    if (activeTab === "dealers" && selectedDealerFolder) {
+      handleAddDealerRecord();
+    } else {
+      setEditingRecord(null);
+      resetForm();
+      setShowAddForm(true);
+    }
+  }}
+  disabled={saving || !firebaseReady}
+  className={`flex items-center space-x-2 ${
+    activeTab === "farmers"
+      ? "bg-blue-600 hover:bg-blue-700"
+      : "bg-purple-600 hover:bg-purple-700"
+  } text-white px-6 py-3 rounded-lg transition shadow-lg disabled:opacity-50 disabled:cursor-not-allowed`}
+>
+  <Plus size={20} />
+
+  <span>
+    {activeTab === "farmers"
+      ? "Add Farmer"
+      : selectedDealerFolder
+        ? `Add to ${selectedDealerFolder.name}`
+        : "Add Dealer"}
+  </span>
+</button>
             </div>
 
 
+{/* DEALER FOLDERS */}
+{activeTab === "dealers" && !selectedDealerFolder && (
+  <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
 
+    {dealerFolderGroups.map(folder => (
+      <button
+        key={folder.key}
+        type="button"
+        onClick={() => handleOpenDealerFolder(folder)}
+        className="bg-white rounded-xl shadow-lg p-5 text-left hover:shadow-xl border border-gray-200 transition"
+      >
+        <div className="flex items-center gap-3 mb-3">
+          <Store size={28} className="text-purple-600" />
+
+          <h3 className="text-lg font-bold text-gray-800">
+            {folder.name}
+          </h3>
+        </div>
+
+        <p className="text-gray-600 text-sm">
+          Address: {folder.address || "-"}
+        </p>
+
+        <p className="text-gray-600 text-sm">
+          Company: {folder.company || "-"}
+        </p>
+
+        {/* <div className="mt-3 space-y-1">
+          {folder.records.slice(0, 4).map(record => (
+            <p
+              key={record.id}
+              className="text-sm text-gray-700"
+            >
+              **{record.date || "-"}** — பொருள்: {record.things || "-"}
+            </p>
+          ))}
+        </div> */}
+
+        {folder.records.length > 4 && (
+          <p className="text-xs text-gray-500 mt-2">
+            +{folder.records.length - 4} more records
+          </p>
+        )}
+
+        <p className="text-purple-600 text-sm font-semibold mt-3">
+          {folder.records.length} Records · Open Folder →
+        </p>
+      </button>
+    ))}
+
+  </div>
+)}
+
+{/* OPENED DEALER FOLDER */}
+{activeTab === "dealers" && selectedDealerFolder && (
+  <div className="bg-white rounded-xl shadow-lg p-5 mb-4">
+
+    <button
+      type="button"
+      onClick={handleBackToDealers}
+      className="text-purple-700 font-semibold mb-3"
+    >
+      ← Back to Dealers
+    </button>
+
+    <h2 className="text-xl font-bold text-gray-800">
+      {selectedDealerFolder.name}
+    </h2>
+
+    <p className="text-gray-600 text-sm">
+      {selectedDealerFolder.address}
+    </p>
+
+    <p className="text-gray-600 text-sm">
+      Company: {selectedDealerFolder.company || "-"}
+    </p>
+
+    <p className="text-gray-500 text-sm mt-2">
+      {selectedDealerRecords.length} Records · Oldest first
+    </p>
+
+  </div>
+)}
             {(showAddForm || editingRecord) && searchTerm === "" && (
               <div className="bg-white rounded-xl shadow-lg p-6 border-2 border-green-600">
                 <div className="flex justify-between items-center mb-4">
                   <h3 className="text-2xl font-bold text-gray-800">
-                    {editingRecord ? 'Edit' : 'Add New'} {activeTab === 'farmers' ? 'Farmer' : 'Dealer'}
+                   {editingRecord
+  ? "Edit Record"
+  : activeTab === "dealers" && selectedDealerFolder
+    ? `Add Record - ${selectedDealerFolder.name}`
+    : `Add New ${activeTab === "farmers" ? "Farmer" : "Dealer"}`}
                   </h3>
                   {editingRecord && (
                     <button
@@ -2737,6 +2987,7 @@ ${text}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-600"
                     required
+                    readOnly={activeTab === "dealers" && !!selectedDealerFolder && !editingRecord}
                   />
                   <input
                     type="text"
@@ -2745,6 +2996,7 @@ ${text}
                     onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                     className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-600"
                     required
+                    readOnly={activeTab === "dealers" && !!selectedDealerFolder && !editingRecord}
                   />
                   <input
                     type="date"
@@ -2808,6 +3060,7 @@ ${text}
                       value={formData.company}
                       onChange={(e) => setFormData({ ...formData, company: e.target.value })}
                       className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-600"
+                      readOnly={activeTab === "dealers" && !!selectedDealerFolder && !editingRecord}
                     />
                   )}
                   <input
@@ -2937,8 +3190,14 @@ ${text}
               </div>
             )}
 
-            <div className="grid gap-4">
-              {(activeTab === 'farmers' ? filteredFarmers : filteredDealers).map(record => (
+           <div className="grid gap-4">
+
+  {(activeTab === "farmers"
+    ? filteredFarmers
+    : selectedDealerFolder
+      ? selectedDealerRecords
+      : []
+  ).map(record => (
                 <div key={record.id} className="bg-white rounded-xl shadow-lg p-6 hover:shadow-xl transition">
                   <div className="flex justify-between items-start">
                     <div className="flex-1 grid md:grid-cols-3 gap-4">
@@ -3006,8 +3265,19 @@ ${text}
               ))}
             </div>
 
-            {((activeTab === 'farmers' && filteredFarmers.length === 0) ||
-              (activeTab === 'dealers' && filteredDealers.length === 0)) && (
+           {(
+  (activeTab === "farmers" && filteredFarmers.length === 0) ||
+  (
+    activeTab === "dealers" &&
+    !selectedDealerFolder &&
+    dealerFolderGroups.length === 0
+  ) ||
+  (
+    activeTab === "dealers" &&
+    selectedDealerFolder &&
+    selectedDealerRecords.length === 0
+  )
+) && (
                 <div className="bg-white rounded-xl shadow-lg p-12 text-center">
                   <p className="text-gray-500 text-lg">
                     No {activeTab} found. {firebaseReady ? `Click "Add ${activeTab === 'farmers' ? 'Farmer' : 'Dealer'}" to create a new record.` : 'Please connect to Firebase first.'}
